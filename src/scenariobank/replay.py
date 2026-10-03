@@ -63,9 +63,9 @@ from scenariobank.bank import BankError, Manifest, RealWorldEntry
 from scenariobank.env import (
     Entry,
     Row,
-    budget_at,
     build_env,
     replay_config,
+    row_budget,
     seed_for,
     step_hz_for,
 )
@@ -285,7 +285,7 @@ def drive(
     stride = stride_for(
         step_hz, decision_hz, what="the recording" if kind == "recorded" else "the env"
     )
-    budget = budget_at(entry.budget_for(row), entry, step_hz_asked)
+    budget = row_budget(entry, row, options, step_hz_asked)
     cap = budget if steps is None else min(budget, steps)
     read_interval_s = stride / step_hz
     rig = None

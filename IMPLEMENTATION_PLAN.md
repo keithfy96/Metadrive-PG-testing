@@ -5930,7 +5930,7 @@ disagree, one of them is configuring the env differently.
 
 ---
 
-# Phase 8 — Traffic lights, camera-model scope  (~1 day) ✅  ⟵ *built 2026-09-16*
+# Phase 8 — Traffic lights, camera-model scope  (~1 day) ✅  ⟵ *built 2026-09-16; budget and expert fixed 2026-10-03; the rig check is next*
 
 > **Machine-run.** The two command blocks below are developer verification of the lights work, not
 > a surface. See **What a person actually uses**.
@@ -6037,6 +6037,12 @@ no longer refuses the axis; the tiers carry it (`medium` at `low`, `hard` at `me
    `obj.reset(**kwargs)`, which `BaseTrafficLight` does not define for a new lane. A test
    resets twice and checks no id survives and every light's lane is live.
 8. **The tiers gained lights, and `hard` on the `X` now costs the expert its arrival.**
+   *(Re-traced 2026-10-03, difference 11: the walls were not the cause at `hard`. With every
+   wall off its route out of its view the row still leaves the road, and the trace says why:
+   the lights hold the cross traffic, the box is clear, the expert goes ~30 steps sooner than
+   unlit and meets a crossing cyclist at y = 1, swerves, and is out of road at (67.4, 8.0).
+   Traffic `high` + lights alone reproduces it; traffic `medium` + lights arrives. The pin
+   stays `out_of_road`, with this as its cause. The text below was the first guess.)*
    `test_reproducibility.py` pinned "the expert arrives on an X at hard"; measured again with
    `lights=medium` in the tier it leaves the road at step 277 (easy still arrives). The cause
    is difference 1's lidar: the cross road's red walls stand beside the ego's left-turn exit
@@ -6067,6 +6073,47 @@ red run scored and ended, the wall not solid, a green run clean, a second reset 
 no manager at `none`); `test_env.py` (the two keys ride into the config, the env class knows
 the five new keys); `test_invariance.py`'s ladder now includes `lights`, so the manager is
 under the map-and-route invariance too; `test_options.py` rewritten for the open axis.
+
+**Revisited 2026-10-03, before the rig check.** The expert on the nine-row junction bank at
+every level, on the laptop:
+
+| lights | before | after |
+|---|---|---|
+| none | 9/9 | 9/9 (137-148 steps) |
+| low | 2/9, seven `max_step` | 9/9 (138-269 steps) |
+| medium | 5/9, four `max_step` | 9/9 (137-214 steps) |
+| high | 9/9 | 9/9 (137-188 steps) |
+
+10. **A red is a wait the budget did not include.** `step_budget` sized every route at a
+    reference speed before lights existed: a junction is 320 steps and the expert drives it in
+    ~138. At every level the ego's road is not green for `cycle - green` = 20 s, so a car
+    meeting the top of its red needs ~338 steps, and the `max_step` that follows reads as the
+    model failing. A camera model is slower than the expert (AV3 took 17.2 s to arrive at `high`
+    on the laptop, difference 9), so it would meet this first. **Each lit junction in the block sequence now
+    adds the ego road's longest wait** -- `env.lights_allowance`, 200 steps at 10 Hz per
+    junction, scaled by `budget_at` like the rest, applied through one `env.row_budget` by the
+    runner's cap, its `scenario.started` event, `replay`, and the env's own `horizon`. A road
+    with no junction, and `none`, add nothing. The junctions are `LIT_BLOCK_IDS` = `X`, `T`,
+    `U` -- the test that holds the letters to MetaDrive's `InterSection` subclasses found `U`
+    (`StdInterSectionWithUTurn`), which the manager already lit and the first list missed.
+11. **The expert stopped inside the junction box, not at the line.** Traced at `low` on
+    `intersection_left_0000`: in on green, through the left turn, stopped at (64.2, 0.7) at
+    step ~115 with its own road still green, and held there to the budget. Its lidar read the
+    cross road's red walls -- stop lines two metres from its exit lane -- as an obstacle, and
+    at `low` the cross road is red 46 s of 60. **`TrafficLightManager.walls_down_off_route()`**
+    sets every wall whose lane is not on the ego's route (its navigation checkpoints, taken in
+    consecutive pairs) to `AllOff` for the length of the expert's own reading and puts each mask
+    back as it was; `ExpertPolicy` wraps every reading in it when a light manager is
+    registered. So the expert sees only its own approach's walls -- three on the `X` -- which
+    are the ones a camera model has to obey. The env, the contact test, the IDM traffic and every camera model are
+    untouched -- all run inside `env.step`, after the masks are back -- and the expert still
+    stops for its own road's red (row 3 at `low` takes 269 steps against 137 unlit, and does not run it).
+
+Unit tests added to `test_lights.py` (6): the letters against MetaDrive's classes, the
+allowance at each level including the 100 Hz scale and the env's `horizon`, the walls off
+the route down and back with the ego's own three untouched, and the expert at `low` arriving
+after waiting at its own red. `test_reproducibility.py`'s `hard` pin stays `out_of_road`, its
+comment now giving the traced cause (difference 8).
 
 ---
 

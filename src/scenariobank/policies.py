@@ -213,6 +213,13 @@ class ExpertPolicy:
     it; the vehicle clips it to [-1, 1] itself (`base_vehicle.py:207`). What the mirror is
     exact for today, and what it is not, is in `mirror_expert_observation`.
 
+    **The lights are the third.** The expert's lidar sees a red wall, which is what stops it at
+    its own road's red; it also saw every other approach's, whose stop lines stand beside its
+    exit, and stopped inside the junction on its own green until the budget ran out -- seven
+    rows of nine at `lights=low`, measured 2026-10-03. So each reading is taken with every wall
+    off its route down (`TrafficLightManager.walls_down_off_route`) and put back before the
+    env steps.
+
     What the expert leaves behind is checked by the runner, not here: it swaps the vehicle's
     sensor config in and back out around each observation (`:58-60`), its own TODO admits the
     restore is incomplete, and `run_bank` fails a run whose observation shape moved.
@@ -242,6 +249,15 @@ class ExpertPolicy:
             raise PolicyError(
                 "ExpertPolicy is not bound to an env; the batch binds it after building one"
             )
+        engine = getattr(self.env, "engine", None)
+        lights = None if engine is None else engine.managers.get("light_manager")
+        if lights is None:
+            return self._act()
+        with lights.walls_down_off_route(self.env.agent.navigation.checkpoints):
+            return self._act()
+
+    def _act(self) -> Sequence[float]:
+        """The expert's action off its own observation, reflected on a left-side road."""
         if not self.mirrored:
             return self.expert(self.env.agent, deterministic=True)
         _shipped, seen = self.expert(self.env.agent, deterministic=True, need_obs=True)

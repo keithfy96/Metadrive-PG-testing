@@ -170,11 +170,13 @@ def test_hard_is_below_easy_where_the_axes_bite_and_only_slower_where_they_canno
         for tier in ("easy", "hard")
     }
     assert left["easy"].success, "the expert arrives on an X at easy"
-    # Phase 8 (2026-09-16): `hard` carries `lights=medium`, and the expert's own lidar reads
-    # the cross road's red walls beside its left-turn exit as an obstacle -- it creeps until
-    # the cross road goes green, and with the traffic and actors of `hard` around it that
-    # creep ends off the road. Alone, `lights=medium` still lets it arrive (`test_lights.py`
-    # holds the wiring); this is the tier's measured outcome, not the manager's.
+    # Phase 8: `hard` carries `lights=medium`, and this row leaves the road. Traced 2026-10-03,
+    # with the walls off its route already out of the expert's view (`walls_down_off_route`):
+    # the cross traffic is held at red, so the box is clear and the expert goes ~30 steps
+    # sooner than with no lights -- into the path of a cyclist crossing at y = 1, which it
+    # swerves from and leaves the road at (67.4, 8.0). At `hard` with no lights it waits behind
+    # the cross traffic, the cyclist is past, and it arrives (268 steps). The lights move the
+    # timing; the cyclist is what the expert cannot handle.
     assert not left["hard"].success and left["hard"].failure_reason == "out_of_road"
     assert left["hard"].steps > left["easy"].steps
     assert left["hard"].placed["PGTrafficLight"] == 12, "four arms, three lanes each"

@@ -20,13 +20,18 @@ pytest.importorskip(
     "metadrive", reason="needs_sim: MetaDrive is not installed (uv sync --group sim)"
 )
 
+from metadrive.constants import CollisionGroup  # noqa: E402
+
 from scenariobank.bank import read_manifest  # noqa: E402
 from scenariobank.env import (  # noqa: E402
+    LIT_BLOCK_IDS,
     RUN_RED_LIGHT_COST,
     RUN_RED_LIGHT_PENALTY,
     build_config,
     build_env,
+    lights_allowance,
     procedural_env_class,
+    row_budget,
     seed_for,
 )
 from scenariobank.lights import (  # noqa: E402
@@ -41,6 +46,7 @@ from scenariobank.lights import (  # noqa: E402
     same_road,
 )
 from scenariobank.options import LEVELS, resolve_options  # noqa: E402
+from scenariobank.policies import ExpertPolicy  # noqa: E402
 from scenariobank.runner import placed_counts  # noqa: E402
 
 LEFT = Path("banks/t-junction-left-intersection")
@@ -295,5 +301,92 @@ def test_a_road_without_a_junction_gets_no_lights_and_no_manager_at_none():
         prepare(env, row)
         assert not hasattr(env.engine, "light_manager")
         assert "PGTrafficLight" not in placed_counts(env)
+    finally:
+        env.close()
+
+
+# --- the budget: a red is a wait no driving makes up ---------------------------------------
+
+
+def test_the_lit_block_ids_are_the_junctions_the_manager_lights():
+    from metadrive.component.algorithm.blocks_prob_dist import PGBlockDistConfig
+    from metadrive.component.pgblock.intersection import InterSection
+    from metadrive.utils.registry import get_metadrive_class
+
+    registered = [get_metadrive_class(name) for name in PGBlockDistConfig.all_blocks("v2")]
+    assert {cls.ID for cls in registered if issubclass(cls, InterSection)} == LIT_BLOCK_IDS
+
+
+@needs_left
+@pytest.mark.parametrize("level", ["low", "medium", "high"])
+def test_a_lit_junction_adds_the_ego_roads_longest_wait_to_the_budget(level):
+    manifest = read_manifest(LEFT)
+    entry = manifest.categories["intersection_left"]
+    row = entry.scenarios[0]
+    lit = resolve_options(manifest, levels={"lights": level})
+    dark = resolve_options(manifest, levels={"lights": "none"})
+    schedule = LEVELS["lights"][level]
+    wait_steps = round((schedule["cycle"] - schedule["green"]) / STEP_S)
+    assert lights_allowance(entry, dark) == 0
+    assert lights_allowance(entry, lit) == wait_steps, "one X on the road, one wait"
+    assert row_budget(entry, row, dark) == entry.budget_for(row)
+    assert row_budget(entry, row, lit) == entry.budget_for(row) + wait_steps
+    # At 100 Hz the wait is ten times the steps, like the rest of the budget.
+    assert row_budget(entry, row, lit, 100.0) == 10 * (entry.budget_for(row) + wait_steps)
+    # The env's own horizon carries it too, or the env would end the run before the loop's cap.
+    assert build_config(LEFT, entry, lit)["horizon"] == entry.max_steps + wait_steps
+
+
+# --- the expert: its own road's walls, not the cross road's -----------------------------------
+
+
+@needs_left
+def test_every_wall_off_the_route_goes_down_for_a_reading_and_comes_back_as_it_was():
+    env, _ = _scene("intersection_left")
+    try:
+        manager = env.engine.light_manager
+        route = env.agent.navigation.checkpoints
+        roads = set(zip(route, route[1:], strict=False))
+        lights = list(manager.spawned_objects.values())
+        before = {light.id: light._body.getIntoCollideMask() for light in lights}
+        on_route = [light for light in lights if tuple(light.lane.index[:2]) in roads]
+        assert len(on_route) == 3, "the ego's own approach: one road, three lanes"
+        with manager.walls_down_off_route(route):
+            for light in lights:
+                if light in on_route:
+                    assert light._body.getIntoCollideMask() == before[light.id]
+                else:
+                    assert light._body.getIntoCollideMask() == CollisionGroup.AllOff
+        assert {light.id: light._body.getIntoCollideMask() for light in lights} == before
+    finally:
+        env.close()
+
+
+@needs_left
+def test_the_expert_waits_at_its_own_red_and_is_not_held_by_the_cross_roads():
+    # `low` holds the cross road red for 46 s of 60. Before `walls_down_off_route` the expert
+    # turned left on its own green, read the cross road's walls beside its exit as an obstacle,
+    # and stopped in the junction box until the budget ran out (2026-10-03, seven rows of nine).
+    manifest = read_manifest(LEFT)
+    entry = manifest.categories["intersection_left"]
+    row = entry.scenarios[3]
+    options = resolve_options(manifest, levels={"lights": "low"})
+    env, prepare = build_env(LEFT, entry, options)
+    try:
+        observation, _ = env.reset(seed=seed_for(row))
+        prepare(env, row)
+        policy = ExpertPolicy()
+        policy.bind(env)
+        manager = env.engine.light_manager
+        waited = 0
+        for step in range(1, row_budget(entry, row, options) + 1):
+            observation, _, terminated, truncated, info = env.step(policy(observation))
+            assert not info[RUN_RED_LIGHT], "the expert ran its own red"
+            if manager.colour_at(step, "major") != GREEN and env.agent.speed_km_h < 1.0:
+                waited += 1
+            if terminated or truncated:
+                break
+        assert info["arrive_dest"], f"ended at step {step} without arriving"
+        assert waited > 0, "this row meets its own red, so the expert must have stopped for it"
     finally:
         env.close()

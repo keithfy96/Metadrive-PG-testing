@@ -186,6 +186,42 @@ def budget_at(budget: int, entry: Entry, step_hz: float | None = None) -> int:
     return math.ceil(int(budget) * step_hz_for(entry, step_hz) / DEFAULT_STEP_HZ)
 
 
+#: The block IDs `TrafficLightManager` lights: MetaDrive's three `InterSection` subclasses a
+#: block sequence can spell (`StdInterSection`, `StdTInterSection`,
+#: `StdInterSectionWithUTurn`). Letters, so a budget is known without the simulator;
+#: `test_lights.py` holds them to the classes the manager tests for.
+LIT_BLOCK_IDS = frozenset("XTU")
+
+
+def lights_allowance(entry: Entry, options: ResolvedOptions) -> int:
+    """Steps at 10 Hz added to a row's budget for the reds its route may meet. Zero without lights.
+
+    A category's budget is its route at a reference speed with a margin (`step_budget`), sized
+    before lights existed, and a red is a wait that no driving makes up: measured 2026-10-03,
+    the expert entering a crossroads at the top of its road's red needed 138 steps of a 320-step
+    budget to drive and is then held for `cycle - green` seconds -- 20 s at every level, so 200
+    steps it does not have. A `max_step` caused by a light reads as the model failing. So each lit
+    junction on the road earns the ego's longest wait at it, whole: the ego always arrives on the
+    `major` group (`lights.py`), and its longest wait is the yellow and the red together, since a
+    yellow's wall stops it too. Every junction in the sequence is counted, whether or not the
+    route reaches it; a budget one step long is better than one that cuts a route off.
+    """
+    lights = options.values.get("lights") if options.kind == "pg" else None
+    if not lights or isinstance(entry, RealWorldEntry):
+        return 0
+    junctions = sum(1 for block in entry.block_seq if block in LIT_BLOCK_IDS)
+    wait_s = float(lights["cycle"]) - float(lights["green"])
+    return junctions * math.ceil(wait_s * DEFAULT_STEP_HZ - 1e-9)
+
+
+def row_budget(
+    entry: Entry, row: Row, options: ResolvedOptions, step_hz: float | None = None
+) -> int:
+    """The step cap one row runs under, in this run's steps: its budget, the lights' allowance,
+    then `budget_at`. The one sum the runner, its start event and `replay` all use."""
+    return budget_at(entry.budget_for(row) + lights_allowance(entry, options), entry, step_hz)
+
+
 def replay_config(bank_dir: Path, entry: RealWorldEntry, row: RealWorldRow) -> dict[str, Any]:
     """The `ScenarioEnv` config for one recorded row: that row alone, at its own length.
 
@@ -274,7 +310,7 @@ def build_config(
         map=entry.block_seq,
         start_seed=min(seeds),
         num_scenarios=num_scenarios_for(seeds),
-        horizon=budget_at(entry.max_steps, entry, step_hz),
+        horizon=budget_at(entry.max_steps + lights_allowance(entry, options), entry, step_hz),
         traffic_density=float(options.values["traffic"]),
         **{axis: int(options.values[axis]) for axis in COUNT_AXES},
         lights_cycle_s=float(lights.get("cycle", 0.0)),
@@ -523,15 +559,18 @@ __all__ = [
     "DEFAULT_PHYSICS_STEP_S",
     "DEFAULT_STEP_HZ",
     "Entry",
+    "LIT_BLOCK_IDS",
     "Row",
     "budget_at",
     "build_config",
     "build_env",
     "expected_shape",
+    "lights_allowance",
     "object_order",
     "pinned_lidar_class",
     "procedural_env_class",
     "replay_config",
+    "row_budget",
     "seed_for",
     "step_hz_for",
 ]

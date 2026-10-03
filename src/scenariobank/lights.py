@@ -45,8 +45,11 @@ otherwise recycles an object into a pool and `spawn_object` hands it back with
 a map that no longer exists, and nothing would say so.
 
 A state-vector policy cannot perceive these lights: the 19-number observation has no colour in
-it. A camera policy sees the rendered model natively. That is the axis's scope, and it is why
-the bundled expert running a red is this module's pass condition rather than a defect.
+it. A camera policy sees the rendered model natively, and that is the axis's scope. The bundled
+expert is the exception that proves the wiring: its own lidar sees a red wall, so it waits at its
+own road's red -- and `walls_down_off_route` keeps it from reading every other approach's
+walls, beside its exit, as an obstacle too. A red wait is time the route's budget did not
+include, so a lit junction adds one to it (`env.lights_allowance`).
 
 Imports the simulator at module scope, like `obstacles.py` and `actors.py`: a manager is a
 simulator object, and there is nothing here to run without one.
@@ -55,11 +58,14 @@ simulator object, and there is nothing here to run without one.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from metadrive.component.pgblock.intersection import InterSection
 from metadrive.component.traffic_light.base_traffic_light import BaseTrafficLight
+from metadrive.constants import CollisionGroup
 from metadrive.manager.base_manager import BaseManager
 
 #: How long every yellow lasts. Not a level: the converter's plans use one figure for every
@@ -258,6 +264,40 @@ class TrafficLightManager(BaseManager):
 
     def placed(self) -> list[Placed]:
         return list(self._placed)
+
+    @contextmanager
+    def walls_down_off_route(self, route: Iterable[str]) -> Iterator[None]:
+        """Every wall not on the ego's route switched off for one sensor reading, then put back.
+
+        `route` is the ego's navigation checkpoints, the node names in order; a light stays as
+        it is only when its lane's road joins two consecutive ones -- the ego's own approach to
+        each junction. For the bundled expert only (`policies.ExpertPolicy`), whose own
+        240-laser lidar reads a red wall as an obstacle. That is right for the wall on its own
+        road -- it is what stops the expert at a red -- and wrong for every other approach's,
+        whose stop lines stand beside the ego's exit. Measured 2026-10-03 on
+        `intersection_left_0000` at `low`: the expert stopped in the junction box at
+        (64.2, 0.7) on its own green, held by the cross road's walls, until the budget ran out
+        -- seven rows of nine on the junction bank. A camera model sees no wall at all, so the
+        expert is left seeing only the walls a camera model has to obey: its own road's.
+
+        Only the masks move, and only between steps: the contact test that sets `red_light`, and
+        the IDM traffic's own lidar that holds other roads at red, both run inside `env.step`,
+        after the masks are back.
+        """
+        nodes = list(route)
+        roads = set(zip(nodes, nodes[1:], strict=False))
+        lowered = [
+            (light, light._body.getIntoCollideMask())
+            for light in self.spawned_objects.values()
+            if tuple(light.lane.index[:2]) not in roads
+        ]
+        for light, _ in lowered:
+            light._body.setIntoCollideMask(CollisionGroup.AllOff)
+        try:
+            yield
+        finally:
+            for light, mask in lowered:
+                light._body.setIntoCollideMask(mask)
 
     def get_state(self) -> dict:
         state = super().get_state()

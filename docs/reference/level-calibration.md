@@ -14,8 +14,9 @@ How to read a table:
 - **traffic** below 0.01 is refused, not measured: `PGTrafficManager.reset` places nothing under it, so such a value would run as `none`.
 - **ego collisions** are the ego's own flags (`crash_vehicle`, `crash_object`, ...),
   counted on the rising edge and summed over the rows. A traffic car hitting another car
-  is not in it; PG has no lights and no give-way rule, so at higher densities that
-  happens, and it shows under **ended by** as `max_step` -- the ego stuck behind it.
+  is not in it; these sweeps hold lights at `none` and IDM has no give-way rule, so at
+  higher densities that happens, and it shows under **ended by** as `max_step` -- the
+  ego stuck behind it.
 - **placed** is what was on the road after the reset, by class, summed over the rows.
   Cones and barriers land only on `Straight` and `Curve` blocks, so on an `X`, `T` or
   `O` road the axis places nothing and the rate cannot move; the cones axis'

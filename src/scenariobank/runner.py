@@ -14,10 +14,11 @@ optionally, a stop.
 itself, so `replay` and the tests hand it nothing and the loop behaves as before.
 
 **The cap is enforced here, on top of `horizon`.** `horizon` is an env-level guard and one env
-carries one of them, but a row's budget is per row (`entry.budget_for(row)`: its own `max_steps`
-if it declares one, else its entry's). So the loop counts, and stops at the cap whether or not
-the env has said so -- which is also what turns a `horizon` that failed to take into a bounded
-run rather than a silent 1000-step one. Belt and braces, on both kinds, identically.
+carries one of them, but a row's budget is per row (`env.row_budget`: `entry.budget_for(row)`,
+its own `max_steps` if it declares one, else its entry's, plus the lights' allowance for the
+reds it may wait at). So the loop counts, and stops at the cap whether or not the env has said
+so -- which is also what turns a `horizon` that failed to take into a bounded run rather than a
+silent 1000-step one. Belt and braces, on both kinds, identically.
 
 **Collisions are counted on the rising edge.** `crash_vehicle` and its siblings are per-step
 booleans (`base_vehicle.py:43-45`, set at `:788-794`), and `contact_results` is a set of *type
@@ -106,9 +107,9 @@ from typing import Any
 
 from scenariobank import events
 from scenariobank.bank import Manifest, RealWorldEntry, read_manifest
-from scenariobank.env import Entry, Row, budget_at, build_env, seed_for, step_hz_for
+from scenariobank.env import Entry, Row, build_env, row_budget, seed_for, step_hz_for
 from scenariobank.fingerprint import sha256_hex
-from scenariobank.options import resolve_options
+from scenariobank.options import ResolvedOptions, resolve_options
 from scenariobank.results import (
     RESULTS_SCHEMA_VERSION,
     BankInfo,
@@ -578,10 +579,11 @@ def _score(
     stop: Callable[[], bool],
     observe: Callable[[Any], None] | None = None,
     step_hz: float | None = None,
+    options: ResolvedOptions,
 ) -> tuple[ScenarioResult, Drive | None]:
     """One row through the loop, as a result. Raises nothing: an exception is an error row."""
     recorded = isinstance(entry, RealWorldEntry)
-    cap = budget_at(entry.budget_for(row), entry, step_hz)
+    cap = row_budget(entry, row, options, step_hz)
     started = time.perf_counter()
     try:
         drive = run_episode(
@@ -772,7 +774,7 @@ def run_bank(
                             category=name,
                             index=index,
                             n=len(chosen),
-                            max_steps=budget_at(entry.budget_for(row), entry, job.step_hz),
+                            max_steps=row_budget(entry, row, options, job.step_hz),
                         )
                     ),
                 )
@@ -804,7 +806,7 @@ def run_bank(
                             )
                     result, drive = _score(
                         env, prepare, name=name, entry=entry, row=row, act=act,
-                        stride=stride, stop=flag, step_hz=job.step_hz,
+                        stride=stride, stop=flag, step_hz=job.step_hz, options=options,
                         observe=chain(
                             None if recorder is None else recorder.add,
                             None if film is None else film.add,
